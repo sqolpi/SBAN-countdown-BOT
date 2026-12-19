@@ -1,0 +1,8 @@
+{
+  "creators": ["シルク", "月羽"],
+  "match": "contains",
+  "on_new_entry": true,
+  "on_achieved": true,
+  "digest_hours_jst": [],
+  "max_remaining": null
+}
