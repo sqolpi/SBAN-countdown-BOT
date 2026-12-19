@@ -1,0 +1,32 @@
+name: SBAN watch
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # 30分ごとに確認（サイト側の更新時刻が変わった時だけ通知）
+  workflow_dispatch:          # 手動実行ボタン
+
+permissions:
+  contents: write             # state.json を保存するため
+
+concurrency:
+  group: sban-watch
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check & notify
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python notify.py
+      - name: Save state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || (git commit -m "update state" && git push)
