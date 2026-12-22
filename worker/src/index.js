@@ -15,6 +15,7 @@ const CHAT_NOTE = "\n※C（会話があれば再送）では、BOTにこのチ�
 const DEFAULT_HOURS = [20]; // 定時更新の初期値（毎日20時・日本時間）
 const SCHED_VERSION = 2;    // 定時更新の初期値(20時)を適用した設定の版
 const REFRESH_COOLDOWN_MS = 60 * 1000; // 手動更新の連打防止
+const EXPECTED_NOTIFIER_VERSION = 5;   // 通知役（GitHubの notifier/notify.mjs）の最新バージョン
 
 // 通知先（チャンネル）1つぶんの初期設定。配列が使い回されないよう、毎回新しく作る
 const newRoute = (extra = {}) => ({
@@ -41,9 +42,20 @@ const PERM_ADMINISTRATOR = 8n;
 const PERM_MANAGE_GUILD = 32n;
 const permsOf = (itx) => { try { return BigInt((itx.member && itx.member.permissions) || "0"); } catch { return 0n; } };
 const isAdminUser = (itx) => (permsOf(itx) & (PERM_ADMINISTRATOR | PERM_MANAGE_GUILD)) !== 0n;
+// 管理ロールの表示は、メンション（@ロール名の青い表示）にせず、名前だけのテキストにする
+const roleLabel = (cfg) => (cfg.manager_role_name ? `「${cfg.manager_role_name}」` : `（ロールID: ${cfg.manager_role}）`);
+// 管理ロールの名前が未保存なら、Discordから取得して保存する（取得できなければ、そのまま）
+async function fillRoleName(env, gid, cfg) {
+  if (!cfg.manager_role || cfg.manager_role_name || !env.DISCORD_TOKEN) return;
+  try {
+    const roles = await makeDiscordApi(env.DISCORD_TOKEN, { maxWaitMs: 1500 })("GET", `/guilds/${gid}/roles`);
+    const found = roles.find((r) => r.id === cfg.manager_role);
+    if (found) { cfg.manager_role_name = found.name; await saveCfg(env, gid, cfg); }
+  } catch { /* 取得できなくても続ける */ }
+}
 const hasManagerRole = (itx, cfg) => !!cfg.manager_role && !!itx.member && Array.isArray(itx.member.roles) && itx.member.roles.includes(cfg.manager_role);
 const denyText = (cfg) =>
-  `このコマンドは、サーバー管理権限をお持ちの方${cfg.manager_role ? `、または管理ロール <@&${cfg.manager_role}> を持つ方` : ""}だけが使えます。` +
+  `このコマンドは、サーバー管理権限をお持ちの方${cfg.manager_role ? `、または管理ロール${roleLabel(cfg)}を持つ方` : ""}だけが使えます。` +
   (cfg.manager_role ? "" : "\n（管理者が `/manager create` で管理ロールを作ると、そのロールを持つ人も設定できるようになります）");
 
 // ---------- 署名検証（Discordからのリクエストか確認） ----------
@@ -171,11 +183,12 @@ const saveCfg = (env, gid, cfg) => env.SBAN_CONFIG.put(`guild:${gid}`, JSON.stri
 const NUM_VERSION = 2; // 管理番号の付け方の版（変わったら全通知先の番号を振り直す）
 
 function normalize(saved) {
-  const cfg = { routes: {}, defaults: {}, manager_role: null, num_v: NUM_VERSION, sched_v: SCHED_VERSION };
+  const cfg = { routes: {}, defaults: {}, manager_role: null, manager_role_name: null, num_v: NUM_VERSION, sched_v: SCHED_VERSION };
   if (saved && saved.routes) {
     for (const [id, r] of Object.entries(saved.routes)) cfg.routes[id] = newRoute(r);
     if (saved.defaults && typeof saved.defaults === "object") cfg.defaults = { ...saved.defaults };
     if (typeof saved.manager_role === "string") cfg.manager_role = saved.manager_role;
+    if (typeof saved.manager_role_name === "string") cfg.manager_role_name = saved.manager_role_name;
     if (saved.num_v === NUM_VERSION) { for (const r of Object.values(cfg.routes)) if (!r.no) r.no = null; }
     else for (const r of Object.values(cfg.routes)) r.no = null; // 旧方式の番号（1001など）は破棄して振り直す
     if (saved.sched_v !== SCHED_VERSION) { // 定時更新が空の通知先は、初期値（毎日20時）にそろえる
@@ -319,8 +332,11 @@ async function statusReply(gid, env, cfg) {
   else {
     const base = `通知役の最終実行: ${fmtJst(meta.at)}（サイトの ${fmtJst(meta.site_updated)} 更新分まで確認）`;
     run = Date.now() - Date.parse(meta.at) > 90 * 60 * 1000 ? `⚠️ ${base}\n通知役が長時間動いていない可能性があります。` : `✅ ${base}`;
+    if (meta.ver !== EXPECTED_NOTIFIER_VERSION) {
+      run += "\n⚠️ **通知役のファイルが古いままです。** 古い形式のメッセージが投稿され続けます。GitHubの `notifier/notify.mjs` と `worker/src/board.mjs` を、新しいものに差し替えてください。";
+    }
   }
-  const head = `**📊 サーバー全体の通知状況**\n通知先: ${slotText(ids.length)}\n管理ロール: ${cfg.manager_role ? `<@&${cfg.manager_role}>` : "未設定（`/manager create` で作成）"}\n${run}`;
+  const head = `**📊 サーバー全体の通知状況**\n通知先: ${slotText(ids.length)}\n管理ロール: ${cfg.manager_role ? roleLabel(cfg) : "未設定（`/manager create` で作成）"}\n${run}`;
   if (!ids.length) return reply(head + "\n\nまだ通知先がありません。通知したいチャンネルで `/watch add name:製作者名` を実行してください。");
   return replyEmbeds(head + "\n通知先を削除するには、各通知先の「削除番号」（4桁）を半角数字で入力します（例: `/notify remove id:1234`）。削除番号は、チャンネルIDの下4桁です（他と被る場合だけ別の4桁になります）。", ids.map((id, i) => routeEmbed(id, cfg.routes[id], states[i])));
 }
@@ -479,27 +495,32 @@ async function handleCommand(itx, env, ctx) {
       if (env.DISCORD_TOKEN) {
         try {
           const roles = await makeDiscordApi(env.DISCORD_TOKEN, { maxWaitMs: 1500 })("GET", `/guilds/${gid}/roles`);
-          if (!roles.some((r) => r.id === cfg.manager_role)) note = "\n⚠️ このロールはサーバーに見つかりません（削除された可能性があります）。`/manager create` か `/manager set` で設定し直してください。";
+          const found = roles.find((r) => r.id === cfg.manager_role);
+          if (!found) note = "\n⚠️ このロールはサーバーに見つかりません（削除された可能性があります）。`/manager create` か `/manager set` で設定し直してください。";
+          else if (found.name !== cfg.manager_role_name) { cfg.manager_role_name = found.name; await saveCfg(env, gid, cfg); } // 名前が変わっていたら反映
         } catch { /* 確認できなくても表示は続ける */ }
       }
-      return reply(`管理ロール: <@&${cfg.manager_role}>\n${how}${note}`);
+      return reply(`管理ロール: ${roleLabel(cfg)}\n${how}${note}`);
     }
     if (sc === "clear") {
       if (!cfg.manager_role) return reply("管理ロールは、もともと設定されていません。");
-      const old = cfg.manager_role;
+      const oldLabel = roleLabel(cfg);
       cfg.manager_role = null;
+      cfg.manager_role_name = null;
       await saveCfg(env, gid, cfg);
-      return done(`管理ロール <@&${old}> の設定を解除しました。これからは、サーバー管理権限をお持ちの方だけが設定できます。\n※Discord上のロール自体は削除されません。`, `管理ロールの設定を解除（ロールID: ${old}）`);
+      return done(`管理ロール${oldLabel}の設定を解除しました。これからは、サーバー管理権限をお持ちの方だけが設定できます。\n※Discord上のロール自体は削除されません。`, `管理ロールの設定を解除（${oldLabel}）`);
     }
     if (sc === "set") {
       const rid = String(args.role);
       if (rid === String(gid)) return reply("「@everyone」は管理ロールにできません（全員が設定できてしまうため）。別のロールを指定してください。");
       const info = itx.data.resolved && itx.data.resolved.roles && itx.data.resolved.roles[rid];
       if (info && info.managed) return reply("BOTや連携サービスが管理しているロールは、管理ロールにできません。別のロールを指定してください。");
-      const old = cfg.manager_role;
+      const oldLabel = cfg.manager_role ? roleLabel(cfg) : "未設定";
       cfg.manager_role = rid;
+      cfg.manager_role_name = (info && info.name) || null; // Discordが渡すロール名を保存して、名前だけで表示する
       await saveCfg(env, gid, cfg);
-      return done(`管理ロールを <@&${rid}> にしました。\n${how}`, `管理ロールを変更（${old ? `<@&${old}>` : "未設定"} → <@&${rid}>）`);
+      await fillRoleName(env, gid, cfg); // 名前が渡されなかった場合は、取得して補う
+      return done(`管理ロールを ${roleLabel(cfg)} にしました。\n${how}`, `管理ロールを変更（${oldLabel} → ${roleLabel(cfg)}）`);
     }
     if (sc === "create") {
       if (!env.DISCORD_TOKEN) return reply("ロールの作成には、Cloudflareに BOTトークン（DISCORD_TOKEN）の登録が必要です。`worker` フォルダで `npx wrangler secret put DISCORD_TOKEN` を実行してください。");
@@ -507,25 +528,26 @@ async function handleCommand(itx, env, ctx) {
       const noPerm = "BOTに「ロールの管理」権限がないため、ロールを作成できません。\nBOTのロールに「ロールの管理」を付けるか、先に自分でロールを作って `/manager set role:@ロール名` で指定してください。";
       let roles;
       try { roles = await api("GET", `/guilds/${gid}/roles`); } catch (e) { return reply(e.status === 403 ? noPerm : `ロールの一覧を取得できませんでした（${e.message}）。`); }
-      if (cfg.manager_role && roles.some((r) => r.id === cfg.manager_role)) return reply(`管理ロール <@&${cfg.manager_role}> が、すでに設定されています。`);
+      if (cfg.manager_role && roles.some((r) => r.id === cfg.manager_role)) return reply(`管理ロール${roleLabel(cfg)}が、すでに設定されています。`);
       const same = roles.find((r) => r.name === MANAGER_ROLE_NAME);
-      if (same) return reply(`「${MANAGER_ROLE_NAME}」という名前のロール <@&${same.id}> が、すでにあります。新しく作らずにそれを使うなら、\`/manager set role:@${MANAGER_ROLE_NAME}\` を実行してください。`);
+      if (same) return reply(`「${MANAGER_ROLE_NAME}」という名前のロールが、すでにあります。新しく作らずにそれを使うなら、\`/manager set role:@${MANAGER_ROLE_NAME}\` を実行してください。`);
       let role;
       try {
         role = await api("POST", `/guilds/${gid}/roles`, { name: MANAGER_ROLE_NAME, permissions: "0", mentionable: false, hoist: false, color: 0x3498db },
           { "X-Audit-Log-Reason": encodeURIComponent(`SBAN通知BOT: /manager create（実行者: ${actorName}）`) });
       } catch (e) { return reply(e.status === 403 ? noPerm : `ロールを作成できませんでした（${e.message}）。`); }
       cfg.manager_role = role.id;
+      cfg.manager_role_name = role.name || MANAGER_ROLE_NAME;
       await saveCfg(env, gid, cfg);
-      return done(`管理ロール <@&${role.id}>（${MANAGER_ROLE_NAME}）を作成しました。\n${how}`, `管理ロール「${MANAGER_ROLE_NAME}」を作成して設定（ロールID: ${role.id}）`);
+      return done(`管理ロール${roleLabel(cfg)}を作成しました。\n${how}`, `管理ロール${roleLabel(cfg)}を作成して設定`);
     }
     return reply("不明なコマンドです。");
   }
 
   // ---- ここから先は、サーバー管理権限、または管理ロールを持つ人だけ ----
-  if (!isAdminUser(itx) && !hasManagerRole(itx, cfg)) return reply(denyText(cfg));
+  if (!isAdminUser(itx) && !hasManagerRole(itx, cfg)) { await fillRoleName(env, gid, cfg); return reply(denyText(cfg)); }
 
-  if (name === "status") return showAll(await statusReply(gid, env, cfg), args.public);
+  if (name === "status") { await fillRoleName(env, gid, cfg); return showAll(await statusReply(gid, env, cfg), args.public); }
   if (name === "log") return showAll(await logReply(gid, env, Math.min(25, Math.max(1, Number(args.count) || 10))), args.public);
 
   // /settings: チャンネル指定なし→一覧、あり→詳細
