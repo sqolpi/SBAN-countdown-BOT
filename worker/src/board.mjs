@@ -110,20 +110,20 @@ const fmtSite = (iso) => {
   return m ? `${+m[2]}/${+m[3]} ${m[4]}:${m[5]}` : "不明";
 };
 
-const lineWatch = (x, ch, isNew) => `・${isNew ? "🆕 " : ""}**${esc(x.title)}** / ${esc(nameOf(x, ch))}\n　${n0(x.n)}再生まであと **${n0(x.n - x.views)}**（現在 ${n0(x.views)}）[▶](${yt(x.vid)})`;
-const lineDone = (x, ch) => `・**${esc(x.title)}** / ${esc(nameOf(x, ch))}\n　**${n0(x.n)}再生を達成！**（${fmtSite(x.achieved_at)}・現在 ${n0(x.views)}）[▶](${yt(x.vid)})`;
+const lineWatch = (x, ch, isNew) => `・${isNew ? "🆕 " : ""}**${esc(x.title)}** / ${esc(nameOf(x, ch))}\n　${n0(x.n)}再生まであと **${n0(x.n - x.views)}**（現在 ${n0(x.views)}）\n　${yt(x.vid)}`;
+const lineDone = (x, ch) => `・**${esc(x.title)}** / ${esc(nameOf(x, ch))}\n　**${n0(x.n)}再生を達成！**（${fmtSite(x.achieved_at)}・現在 ${n0(x.views)}）\n　${yt(x.vid)}`;
 
 function limitLines(items, toLine, limit) {
   let out = "";
   let used = 0;
   for (const it of items) {
     const ln = toLine(it); // 収まる分だけ描画する（計算時間の節約）
-    const next = out ? out + "\n" + ln : ln;
+    const next = out ? out + "\n\n" + ln : ln; // 曲の切り替わりに空行を1行入れる
     if (next.length > limit) break;
     out = next;
     used++;
   }
-  if (used < items.length) out += `\n…ほか ${items.length - used} 曲`;
+  if (used < items.length) out += `\n\n…ほか ${items.length - used} 曲`;
   return out;
 }
 
@@ -132,7 +132,7 @@ export function renderBoard({ shown, recent, channels, freshNew, updated, now })
   const content = freshNew.length ? "📣 **節目間近リストに登場しました**" : "📣 **節目間近リストの最新情報**";
   const embeds = [
     shown.length
-      ? { color: 0x3498db, description: limitLines(shown, (x) => lineWatch(x, channels, newKeys.has(`${x.vid}:${x.n}`)), 3300) }
+      ? { color: 0x3498db, description: limitLines(shown, (x) => lineWatch(x, channels, newKeys.has(`${x.vid}:${x.n}`)), 3500) }
       : { color: 0x95a5a6, description: "該当する曲はありません" },
   ];
   if (recent.length) embeds.push({ title: "🎉 最近の達成曲", color: 0xf1c40f, description: limitLines(recent, (x) => lineDone(x, channels), 2200) });
