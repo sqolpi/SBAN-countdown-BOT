@@ -9,6 +9,7 @@ const SITE = "https://sqolpi.github.io/SBAN-countdown/data/";
 const { DISCORD_TOKEN, CF_ACCOUNT_ID, CF_API_TOKEN, KV_NAMESPACE_ID } = process.env;
 const JST_OFFSET = 9 * 3600 * 1000;
 const DEFAULT_HOURS = [20]; // 定時更新の初期値（毎日20時）
+const NOTIFIER_VERSION = 5; // この通知役のバージョン（Discordの /status で、古いままでないか確認するため）
 
 for (const [k, v] of Object.entries({ DISCORD_TOKEN, CF_ACCOUNT_ID, CF_API_TOKEN, KV_NAMESPACE_ID })) {
   if (!v) { console.error(`環境変数 ${k} が未設定です`); process.exit(1); }
@@ -124,5 +125,5 @@ for (const gid of guildKeys) {
     await sleep(300);
   }
 }
-await kvPut("meta:last_run", JSON.stringify({ at: now.toISOString(), site_updated: watch.updated, routes: routeCount, failed }));
+await kvPut("meta:last_run", JSON.stringify({ at: now.toISOString(), site_updated: watch.updated, routes: routeCount, failed, ver: NOTIFIER_VERSION }));
 console.log(`通知先 ${routeCount} か所を確認 / 定時更新の対象 ${due} か所` + (failed ? ` / ${failed} か所で失敗` : " / 完了"));
