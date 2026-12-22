@@ -13,15 +13,18 @@ export const isForum = (t) => t === 15 || t === 16; // フォーラム/メディ
 const clampDays = (d) => Math.min(MAX_ACHIEVED_DAYS, Math.max(1, Number(d) || MAX_ACHIEVED_DAYS));
 const JST_OFFSET = 9 * 3600 * 1000;
 const pad2 = (n) => String(n).padStart(2, "0");
+// 桁区切り。標準の桁区切り関数は重い(無料枠の計算時間を食う)ので、自前の軽い処理を使う
+export const commas = (n) => String(Math.trunc(Number(n)) || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 
 // ---------- Discord API ----------
-export function makeDiscordApi(token, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)), maxWaitMs = 10000 } = {}) {
+export function makeDiscordApi(token, { sleep = (ms) => new Promise((r) => setTimeout(r, ms)), maxWaitMs = 10000, onFetch } = {}) {
   const UA = "DiscordBot (https://github.com/, 1.0) sban-watch";
-  return async function api(method, path, body) {
+  return async function api(method, path, body, extraHeaders) {
     for (let i = 0; i < 3; i++) {
+      if (onFetch) onFetch(); // 実際の通信1回ごとに数える（再試行も含む）
       const r = await fetch("https://discord.com/api/v10" + path, {
         method,
-        headers: { Authorization: `Bot ${token}`, "Content-Type": "application/json", "User-Agent": UA },
+        headers: { Authorization: `Bot ${token}`, "Content-Type": "application/json", "User-Agent": UA, ...(extraHeaders || {}) },
         body: body ? JSON.stringify(body) : undefined,
       });
       if (r.status === 429) {
@@ -99,7 +102,7 @@ export function computeLists(index, cfg, now) {
 // ---------- ボード（まとめメッセージ）の組み立て ----------
 const esc = (s) => String(s).replace(/([\\*_~|`\[\]>])/g, "\\$1"); // Markdownを崩す文字をエスケープ
 const yt = (vid) => `https://www.youtube.com/watch?v=${vid}`;
-const n0 = (n) => Number(n).toLocaleString("ja-JP");
+const n0 = commas;
 const nameOf = (x, ch) => (ch[x.ch] || {}).name || x.author || "?";
 export const stampJst = (now) => { const j = new Date(now.getTime() + JST_OFFSET); return `${j.getUTCMonth() + 1}/${j.getUTCDate()} ${pad2(j.getUTCHours())}:${pad2(j.getUTCMinutes())}`; };
 const fmtSite = (iso) => {
@@ -110,16 +113,17 @@ const fmtSite = (iso) => {
 const lineWatch = (x, ch, isNew) => `・${isNew ? "🆕 " : ""}**${esc(x.title)}** / ${esc(nameOf(x, ch))}\n　${n0(x.n)}再生まであと **${n0(x.n - x.views)}**（現在 ${n0(x.views)}）[▶](${yt(x.vid)})`;
 const lineDone = (x, ch) => `・**${esc(x.title)}** / ${esc(nameOf(x, ch))}\n　**${n0(x.n)}再生を達成！**（${fmtSite(x.achieved_at)}・現在 ${n0(x.views)}）[▶](${yt(x.vid)})`;
 
-function limitLines(lines, limit) {
+function limitLines(items, toLine, limit) {
   let out = "";
   let used = 0;
-  for (const ln of lines) {
+  for (const it of items) {
+    const ln = toLine(it); // 収まる分だけ描画する（計算時間の節約）
     const next = out ? out + "\n" + ln : ln;
     if (next.length > limit) break;
     out = next;
     used++;
   }
-  if (used < lines.length) out += `\n…ほか ${lines.length - used} 曲`;
+  if (used < items.length) out += `\n…ほか ${items.length - used} 曲`;
   return out;
 }
 
@@ -128,10 +132,10 @@ export function renderBoard({ shown, recent, channels, freshNew, updated, now })
   const content = freshNew.length ? "📣 **節目間近リストに登場しました**" : "📣 **節目間近リストの最新情報**";
   const embeds = [
     shown.length
-      ? { color: 0x3498db, description: limitLines(shown.map((x) => lineWatch(x, channels, newKeys.has(`${x.vid}:${x.n}`))), 3300) }
+      ? { color: 0x3498db, description: limitLines(shown, (x) => lineWatch(x, channels, newKeys.has(`${x.vid}:${x.n}`)), 3300) }
       : { color: 0x95a5a6, description: "該当する曲はありません" },
   ];
-  if (recent.length) embeds.push({ title: "🎉 最近の達成曲", color: 0xf1c40f, description: limitLines(recent.map((x) => lineDone(x, channels)), 2200) });
+  if (recent.length) embeds.push({ title: "🎉 最近の達成曲", color: 0xf1c40f, description: limitLines(recent, (x) => lineDone(x, channels), 2200) });
   // 定時更新かどうかは書かない。更新の記録として、最終更新の日時だけを残す
   embeds[embeds.length - 1].footer = { text: `最終更新 ${stampJst(now)}（サイト更新 ${fmtSite(updated)} 分まで反映）` };
   return { content, embeds };
